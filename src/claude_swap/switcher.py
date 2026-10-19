@@ -51,6 +51,7 @@ from claude_swap.credentials import (  # noqa: F401  (constants re-exported for 
     SECURITY_SERVICE,
     ActiveCredentials,
     CredentialStore,
+    _active_store_is_the_default_secure_store,
     looks_like_api_key,
     merge_shared_credential_fields,
     shared_credential_fields,
@@ -543,7 +544,26 @@ def _same_directory(left: Path, right: Path) -> bool:
         return left == right
 
 
+def _without_primary_api_key(config: str) -> str:
+    """``config`` with Claude Code's plaintext managed key removed.
 
+    Text that never names the key is returned unchanged. Text that names it
+    and is not a JSON object is refused, since the key cannot be taken out.
+    """
+    if "primaryApiKey" not in config:
+        return config
+    try:
+        data = json.loads(config)
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
+        raise ConfigError(
+            "hardening.keychainOnly cannot back up a config that names "
+            "primaryApiKey and is not a JSON object"
+        )
+    if data.pop("primaryApiKey", None) is None:
+        return config
+    return json.dumps(data, indent=2)
 
 
 class ClaudeAccountSwitcher:
@@ -1247,6 +1267,8 @@ class ClaudeAccountSwitcher:
         self, account_num: str, email: str, config: str
     ) -> None:
         """Write account config to backup."""
+        if self._store._keychain_only():
+            config = _without_primary_api_key(config)
         config_file = self.configs_dir / f".claude-config-{account_num}-{email}.json"
         # Atomic: a torn backup config is a broken future restore.
         atomic_write_text(config_file, config)
@@ -1497,6 +1519,16 @@ class ClaudeAccountSwitcher:
 
         email_a = record_a.get("email", "")
         email_b = record_b.get("email", "")
+
+        # Refused before anything is adopted or staged: a failure further
+        # down runs the rollback, which exchanges session profiles and drops
+        # the retained generations of both slots.
+        if email_a == email_b and self._store._keychain_only():
+            raise ConfigError(
+                "hardening.keychainOnly forbids the plaintext staging files "
+                "that a swap or move between two slots with the same email "
+                "needs; nothing was swapped"
+            )
 
         # Backups and session profiles are keyed by (slot, email); relocating
         # them under a live session-mode claude would pull state out from
@@ -3068,6 +3100,16 @@ class ClaudeAccountSwitcher:
                 "renewal to Claude Code.", account_num,
             )
             return oauth.RefreshOutcome(None, "live-login", None, consumed_fp)
+
+        # hardening.keychainOnly: with no plaintext stash, a successor that
+        # cannot reach the Keychain is lost, so spend no grant while the
+        # Keychain is known unusable.
+        if self._store._keychain_only() and not self._use_keychain():
+            self._logger.info(
+                "Keychain unusable; deferring account %s's refresh so its "
+                "successor can be persisted.", account_num,
+            )
+            return oauth.RefreshOutcome(None, "transient")
 
         # Every POST is bracketed in the log: this line, then one line for how
         # it ended (saved, stashed, or no successor). A start with no line
@@ -5730,6 +5772,15 @@ class ClaudeAccountSwitcher:
         # the active credential; Claude Code refreshes it on its next use,
         # and until then an expired token reads as expired.
         if hardening_enabled("no_active_refresh"):
+            return _defer(force_refresh)
+
+        # hardening.keychainOnly refuses to write the live login of a custom
+        # CLAUDE_CONFIG_DIR profile, so spend no grant whose successor the
+        # live store cannot take.
+        if (
+            self._store._keychain_only()
+            and not _active_store_is_the_default_secure_store()
+        ):
             return _defer(force_refresh)
 
         # Store-resolution parity (M4), same refusal as the consume gate:
