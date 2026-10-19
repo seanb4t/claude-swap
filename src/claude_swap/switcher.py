@@ -102,6 +102,7 @@ from claude_swap.process_detection import get_running_instances
 from claude_swap import poll_policy
 from claude_swap.settings import (
     UsageSettings,
+    hardening_enabled,
     load_settings,
     load_ui_settings,
     load_usage_settings,
@@ -5724,6 +5725,12 @@ class ClaudeAccountSwitcher:
                 force_refresh
                 or FetchRecord(sentinel=USAGE_KEYCHAIN_UNAVAILABLE)
             )
+
+        # hardening.noActiveRefresh: a usage fetch never rotates or replaces
+        # the active credential; Claude Code refreshes it on its next use,
+        # and until then an expired token reads as expired.
+        if hardening_enabled("no_active_refresh"):
+            return _defer(force_refresh)
 
         # Store-resolution parity (M4), same refusal as the consume gate:
         # with CLAUDE_SECURESTORAGE_CONFIG_DIR set, CC reads/writes a
