@@ -167,6 +167,24 @@ class TestSwapAccounts:
         # The durable staging copies are cleaned up after the commit.
         assert not list(switcher.credentials_dir.glob(".swap-staging-*"))
 
+    def test_swap_same_email_is_refused_under_keychain_only(
+        self, temp_home: Path, sample_sequence_data_with_org: dict, monkeypatch
+    ):
+        switcher = ClaudeAccountSwitcher()
+        switcher.platform = Platform.MACOS
+        self._write(switcher, sample_sequence_data_with_org)
+        email = "user@example.com"
+        switcher._write_account_credentials("1", email, "creds-org")
+        switcher._write_account_credentials("2", email, "creds-personal")
+        monkeypatch.setenv("CLAUDE_SWAP_KEYCHAIN_ONLY", "1")
+
+        with pytest.raises(ConfigError, match="keychainOnly"):
+            switcher.swap_accounts("1", "2")
+
+        assert switcher._read_account_credentials("1", email) == "creds-org"
+        assert switcher._read_account_credentials("2", email) == "creds-personal"
+        assert not list(switcher.credentials_dir.glob(".swap-staging-*"))
+
     def test_swap_same_email_partial_failure_rolls_back(
         self, temp_home: Path, sample_sequence_data_with_org: dict
     ):

@@ -786,6 +786,20 @@ class SessionManager:
 
     # -- launch ----------------------------------------------------------
 
+    def _refuse_keychain_only(self) -> None:
+        """Session profiles are seeded with a plaintext ``.credentials.json``,
+        which ``hardening.keychainOnly`` forbids.
+
+        Raises:
+            SessionError: If the option is on (macOS).
+        """
+        if self.switcher._store._keychain_only():
+            raise SessionError(
+                "hardening.keychainOnly forbids session mode: it writes the "
+                "account's login to a plaintext .credentials.json. Use "
+                "`cswap switch` instead."
+            )
+
     def run(
         self,
         identifier: str,
@@ -817,6 +831,7 @@ class SessionManager:
         Notices on the way are printed plainly. `cswap run` sends them to
         stderr, because stdout is claude's (``cli._run_launch``).
         """
+        self._refuse_keychain_only()
         claude_bin = shutil.which("claude")
         if not claude_bin:
             raise SessionError(
@@ -1180,6 +1195,7 @@ class SessionManager:
         is reused and, under the lock, before one is seeded, because the
         profile path and the backup are both keyed by the slot number.
         """
+        self._refuse_keychain_only()
         share_history = self._resolve_share_history(share_history)
         account_num, email, org_uuid = self._resolve_expecting(
             identifier, expected_identity

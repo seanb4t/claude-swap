@@ -1670,6 +1670,12 @@ class ClaudeAccountSwitcher:
         Keychain-backed staging on macOS (the Keychain is the very backend
         whose mid-write failures this protects against).
         """
+        if self._store._keychain_only():
+            raise ConfigError(
+                "hardening.keychainOnly forbids the plaintext staging files "
+                "that a swap or move between two slots with the same email "
+                "needs; nothing was swapped"
+            )
         staged: dict[str, Path] = {}
         fd = -1
 
@@ -3068,6 +3074,16 @@ class ClaudeAccountSwitcher:
                 "renewal to Claude Code.", account_num,
             )
             return oauth.RefreshOutcome(None, "live-login", None, consumed_fp)
+
+        # hardening.keychainOnly: with no plaintext stash, a successor that
+        # cannot reach the Keychain is lost, so spend no grant while the
+        # Keychain is known unusable.
+        if self._store._keychain_only() and not self._use_keychain():
+            self._logger.info(
+                "Keychain unusable; deferring account %s's refresh so its "
+                "successor can be persisted.", account_num,
+            )
+            return oauth.RefreshOutcome(None, "transient")
 
         # Every POST is bracketed in the log: this line, then one line for how
         # it ended (saved, stashed, or no successor). A start with no line

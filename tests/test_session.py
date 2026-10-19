@@ -6321,3 +6321,18 @@ class TestDefaultLoginSignedOut:
         monkeypatch.setenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", "")
 
         assert manager._default_login_signed_out() is True
+
+
+class TestKeychainOnlyRefusesSessionMode:
+    @pytest.mark.parametrize("launch", [
+        lambda m: m.run("2", []),
+        lambda m: m.setup_session("2", share=False),
+    ])
+    def test_nothing_is_written(self, manager, monkeypatch, launch):
+        manager.switcher.platform = Platform.MACOS
+        monkeypatch.setenv("CLAUDE_SWAP_KEYCHAIN_ONLY", "1")
+
+        with pytest.raises(SessionError, match="keychainOnly"):
+            launch(manager)
+
+        assert not list(manager.switcher.backup_dir.rglob(".credentials.json"))
