@@ -18,14 +18,17 @@ from claude_swap.settings import (
     atomic_write_json,
     AutoSwitchSettings,
     RunSettings,
+    HardeningSettings,
     UiSettings,
     UnrecognizedKey,
     UpdateSettings,
     UsageSettings,
     _read_raw,
+    HARDENING_ENV,
     effective_settings,
     explicit_share_history,
     load_run_settings,
+    hardening_enabled,
     load_settings,
     load_ui_settings,
     load_update_settings,
@@ -338,6 +341,9 @@ class TestSettingSpecs:
         assert by_section["usage"] == {
             f.name for f in UsageSettings.__dataclass_fields__.values()
         }
+        assert by_section["hardening"] == {
+            f.name for f in HardeningSettings.__dataclass_fields__.values()
+        }
 
     def test_defaults_match_dataclass(self):
         sources = {
@@ -346,6 +352,7 @@ class TestSettingSpecs:
             "run": RunSettings(),
             "updates": UpdateSettings(),
             "usage": UsageSettings(),
+            "hardening": HardeningSettings(),
         }
         for spec in SETTING_SPECS.values():
             assert spec.default == getattr(sources[spec.section], spec.field)
@@ -692,6 +699,70 @@ class TestAtomicWriteThroughSymlink:
         assert (repo.stat().st_mode & 0o777) == 0o755, "foreign dir untouched"
         assert (live.stat().st_mode & 0o777) == 0o700, "our dir hardened"
         assert (tracked.stat().st_mode & 0o777) == 0o600, "file still 0600"
+
+
+class TestHardening:
+    @pytest.fixture
+    def root(self, tmp_path: Path, monkeypatch) -> Path:
+        monkeypatch.setattr("claude_swap.paths.get_backup_root", lambda: tmp_path)
+        return tmp_path
+
+    def test_off_by_default(self, root: Path):
+        for field in HARDENING_ENV:
+            assert hardening_enabled(field) is False
+
+    def test_settings_file_turns_an_option_on(self, root: Path):
+        set_setting(root, "hardening.keychainOnly", "true")
+        assert hardening_enabled("keychain_only") is True
+        assert hardening_enabled("no_active_refresh") is False
+
+    def test_env_boolean_word_wins_over_the_file(self, root: Path, monkeypatch):
+        set_setting(root, "hardening.noActiveRefresh", "true")
+        monkeypatch.setenv("CLAUDE_SWAP_NO_ACTIVE_REFRESH", "0")
+        assert hardening_enabled("no_active_refresh") is False
+        monkeypatch.setenv("CLAUDE_SWAP_KEYCHAIN_ONLY", "yes")
+        assert hardening_enabled("keychain_only") is True
+
+    def test_env_non_boolean_defers_to_the_file(self, root: Path, monkeypatch):
+        monkeypatch.setenv("CLAUDE_SWAP_KEYCHAIN_ONLY", "maybe")
+        assert hardening_enabled("keychain_only") is False
+        set_setting(root, "hardening.keychainOnly", "true")
+        assert hardening_enabled("keychain_only") is True
+
+    def test_missing_section_or_key_is_off(self, root: Path):
+        settings_path(root).write_text(json.dumps({"ui": {"theme": "dark"}}))
+        assert hardening_enabled("keychain_only") is False
+        settings_path(root).write_text(json.dumps({"hardening": {}}))
+        assert hardening_enabled("keychain_only") is False
+
+    @pytest.mark.parametrize("content", [
+        "{not json",
+        json.dumps(["not", "an", "object"]),
+        json.dumps({"hardening": "on"}),
+        json.dumps({"hardening": {"keychainOnly": "true"}}),
+    ])
+    def test_unreadable_or_non_boolean_counts_as_on(self, root: Path, content: str):
+        settings_path(root).write_text(content)
+        assert hardening_enabled("keychain_only") is True
+
+    @pytest.mark.parametrize("base, local, expected", [
+        (True, None, True),
+        (False, True, True),
+        (True, False, False),
+    ])
+    def test_local_file_overrides_per_key(self, root: Path, base, local, expected):
+        settings_path(root).write_text(
+            json.dumps({"hardening": {"keychainOnly": base}})
+        )
+        section = {} if local is None else {"keychainOnly": local}
+        (root / "settings.local.json").write_text(
+            json.dumps({"hardening": section})
+        )
+        assert hardening_enabled("keychain_only") is expected
+
+    def test_unreadable_local_file_counts_as_on(self, root: Path):
+        (root / "settings.local.json").write_text("{not json")
+        assert hardening_enabled("keychain_only") is True
 
 
 class TestWeeklyThreshold:
