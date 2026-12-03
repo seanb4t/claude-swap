@@ -204,10 +204,12 @@ def set_password(service: str, account: str, password: str) -> None:
                 text=True,
                 timeout=_TIMEOUT,
             )
-    except subprocess.TimeoutExpired as e:
+    except subprocess.TimeoutExpired:
+        # Not chained: TimeoutExpired quotes the command, which on the argv
+        # path holds the secret, and callers log tracebacks.
         raise KeychainTimeout(
             f"security add-generic-password timed out after {_TIMEOUT}s"
-        ) from e
+        ) from None
     if result.returncode != 0:
         raise KeychainError(
             f"security add-generic-password failed (rc={result.returncode}): "

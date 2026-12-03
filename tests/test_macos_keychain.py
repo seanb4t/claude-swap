@@ -10,6 +10,7 @@ function bodies run against a fake process.)
 from __future__ import annotations
 
 import subprocess
+import traceback
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -130,6 +131,20 @@ def test_set_password_large_payload_falls_back_to_argv():
         # Hex value passed as a raw list element (no shell, no quoting).
         assert big.encode().hex() in args
         assert "acct" in args and "svc" in args
+
+
+def test_set_password_timeout_traceback_omits_the_secret():
+    big = "x" * macos_keychain.SECURITY_STDIN_LINE_LIMIT  # takes the argv path
+
+    def expire(args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args, timeout=kwargs["timeout"])
+
+    with patch("claude_swap.macos_keychain.spawn.run", side_effect=expire):
+        with pytest.raises(macos_keychain.KeychainTimeout) as caught:
+            macos_keychain.set_password("svc", "acct", big)
+
+    logged = "".join(traceback.format_exception(caught.value))
+    assert big.encode().hex() not in logged
 
 
 def test_set_password_raises_on_nonzero():
